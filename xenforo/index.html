@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Markdown to BBCode (XenForo / phpBB)</title>
+<meta name="description" content="Convert Markdown to XenForo or phpBB BBCode in your browser. Nothing is uploaded.">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c2330; --muted: #667085;
+    --border: #d5dae3; --accent: #2563eb; --accent-text: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --panel: #1b2029; --text: #e6e9ef; --muted: #98a2b3;
+      --border: #313846; --accent: #5b8def; --accent-text: #0b1020;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+  }
+  h1 { font-size: 17px; margin: 0; margin-right: auto; }
+  label { color: var(--muted); font-size: 13px; }
+  select, button {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
+  }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  main {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr;
+    gap: 12px; padding: 12px 16px;
+  }
+  .pane { display: flex; flex-direction: column; min-height: 0; }
+  .pane h2 {
+    font-size: 12px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .05em; color: var(--muted); margin: 0 0 6px;
+  }
+  textarea {
+    flex: 1; min-height: 240px; width: 100%; resize: none; padding: 12px;
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  footer { padding: 0 16px 12px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; }
+    body { height: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Markdown → BBCode</h1>
+  <label for="target">Target</label>
+  <select id="target">
+    <option value="xenforo">XenForo 2.2+</option>
+    <option value="phpbb">phpBB / generic</option>
+  </select>
+  <button id="sample" type="button">Load sample</button>
+  <button id="clear" type="button">Clear</button>
+  <button id="copy" type="button" class="primary">Copy BBCode</button>
+</header>
+
+<main>
+  <section class="pane">
+    <h2>Markdown</h2>
+    <textarea id="input" spellcheck="false" placeholder="Paste or type Markdown here…"></textarea>
+  </section>
+  <section class="pane">
+    <h2>BBCode</h2>
+    <textarea id="output" spellcheck="false" readonly placeholder="BBCode appears here…"></textarea>
+  </section>
+</main>
+
+<footer>Conversion runs in your browser. Nothing is uploaded.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script>
+/* --- converter:start --- */
+function md2bb(src, target) {
+  const xf = target !== 'phpbb';
+  const name = s => xf ? s : s.toLowerCase();
+  const wrap = (tag, body, arg) =>
+    `[${name(tag)}${arg != null ? '=' + arg : ''}]${body}[/${name(tag)}]`;
+  const decode = s => s.replace(/&(amp|lt|gt|quot|#39);/g,
+    (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
+
+  // Literal text that looks like a BBCode tag must not be parsed by the forum.
+  // XenForo has [PLAIN]; phpBB has no equivalent, so break the tag with a zero-width space.
+  const esc = s => s.replace(/\[\/?[a-z*][^\[\]\n]*\]/gi,
+    m => xf ? `[PLAIN]${m}[/PLAIN]` : '[​' + m.slice(1));
+
+  function inline(tokens) {
+    let out = '', run = '';
+    const flush = () => { out += esc(run); run = ''; };
+    for (const t of tokens) {
+      if (t.type === 'escape') run += decode(t.text);
+      else if (t.type === 'text' && !t.tokens) run += t.raw.replace(/\n/g, ' ');
+      else { flush(); out += span(t); }
+    }
+    flush();
+    return out;
+  }
+
+  function span(t) {
+    {
+      switch (t.type) {
+        case 'strong': return wrap('B', inline(t.tokens));
+        case 'em': return wrap('I', inline(t.tokens));
+        case 'del': return wrap('S', inline(t.tokens));
+        case 'codespan': return xf ? wrap('ICODE', decode(t.text)) : esc('`' + decode(t.text) + '`');
+        case 'br': return '\n';
+        case 'image': return wrap('IMG', t.href);
+        case 'link': {
+          const body = inline(t.tokens);
+          if (t.href.startsWith('mailto:')) {
+            const addr = t.href.slice(7);
+            return body === addr ? wrap('EMAIL', addr) : wrap('EMAIL', body, addr);
+          }
+          if (body === t.href) return wrap('URL', body);
+          return wrap('URL', body, xf ? `'${t.href}'` : t.href);
+        }
+        case 'html': return /^<br\s*\/?>$/i.test(t.raw.trim()) ? '\n' : t.raw;
+        case 'text': return inline(t.tokens);
+        default: return t.raw || '';
+      }
+    }
+  }
+
+  function list(t) {
+    const items = t.items.map(item => {
+      let body = item.tokens.map(block).filter(Boolean).join('\n');
+      if (item.task) body = (item.checked ? '☑ ' : '☐ ') + body;
+      return '[*]' + body;
+    });
+    const start = t.ordered ? '=1' : '';
+    return `[${name('LIST')}${start}]\n${items.join('\n')}\n[/${name('LIST')}]`;
+  }
+
+  function table(t) {
+    // phpBB has no table tag by default: keep the source table in a code block.
+    if (!xf) return wrap('code', '\n' + t.raw.trim() + '\n');
+    const row = (cells, tag) =>
+      '[TR]\n' + cells.map(c => wrap(tag, inline(c.tokens))).join('\n') + '\n[/TR]';
+    return '[TABLE]\n' + [row(t.header, 'TH'), ...t.rows.map(r => row(r, 'TD'))].join('\n') + '\n[/TABLE]';
+  }
+
+  function block(t) {
+    switch (t.type) {
+      case 'space': return '';
+      case 'heading': {
+        const body = inline(t.tokens);
+        if (xf) return wrap('HEADING', body, Math.min(t.depth, 3));
+        const size = [200, 170, 150, 130, 115, 100][t.depth - 1];
+        return `[size=${size}][b]${body}[/b][/size]`;
+      }
+      case 'paragraph': return inline(t.tokens);
+      case 'text': return t.tokens ? inline(t.tokens) : esc(t.raw);
+      case 'code': {
+        const lang = xf && t.lang ? t.lang.split(/\s+/)[0] : null;
+        return wrap('CODE', '\n' + t.text + '\n', lang);
+      }
+      case 'blockquote': return wrap('QUOTE', '\n' + blocks(t.tokens) + '\n');
+      case 'hr': return xf ? '[HR][/HR]' : '----------';
+      case 'list': return list(t);
+      case 'table': return table(t);
+      case 'html': return t.raw.trim();
+      default: return (t.raw || '').trim();
+    }
+  }
+
+  function blocks(tokens) {
+    return tokens.map(block).filter(Boolean).join('\n\n');
+  }
+
+  return blocks(marked.lexer(src, { gfm: true }));
+}
+/* --- converter:end --- */
+
+const SAMPLE = `# Release notes
+
+Version **2.1** is out. It is _faster_ and fixes ~~two~~ three bugs.
+See the [changelog](https://example.com/changelog) or run \`app --version\`.
+
+## Changes
+
+- New export format
+  - CSV
+  - JSON
+- Better error messages
+
+1. Download the update
+2. Restart the app
+
+- [x] Tested on Linux
+- [ ] Tested on Windows
+
+> Thanks to everyone who reported issues.
+
+\`\`\`js
+console.log("hello");
+\`\`\`
+
+| Platform | Status |
+|----------|--------|
+| Linux    | OK     |
+| macOS    | OK     |
+
+---
+
+![Screenshot](https://example.com/shot.png)
+`;
+
+const $ = id => document.getElementById(id);
+const input = $('input'), output = $('output'), target = $('target');
+
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) { return null; }
+}
+
+function convert() {
+  try {
+    output.value = md2bb(input.value, target.value);
+  } catch (e) {
+    output.value = 'Conversion error: ' + e.message;
+  }
+  store('md2bb.input', input.value);
+  store('md2bb.target', target.value);
+}
+
+input.addEventListener('input', convert);
+target.addEventListener('change', convert);
+$('sample').addEventListener('click', () => { input.value = SAMPLE; convert(); });
+$('clear').addEventListener('click', () => { input.value = ''; convert(); input.focus(); });
+$('copy').addEventListener('click', async () => {
+  const btn = $('copy');
+  try {
+    await navigator.clipboard.writeText(output.value);
+  } catch (e) {
+    output.select();
+    document.execCommand('copy');
+  }
+  btn.textContent = 'Copied';
+  setTimeout(() => { btn.textContent = 'Copy BBCode'; }, 1200);
+});
+
+if (store('md2bb.target')) target.value = store('md2bb.target');
+input.value = store('md2bb.input') || SAMPLE;
+convert();
+</script>
+</body>
+</html>
